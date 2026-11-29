@@ -165,8 +165,9 @@
 //! | mark vs. drop counters | separate `prob_mark`/`prob_drop` | only drops |
 //!
 //! The kernel can mark ECN-capable packets instead of dropping them.  This
-//! implementation always drops.  Adding ECN support would require extending
-//! the `Packet` trait with an ECN field.
+//! implementation always drops.  The `PacketHeader` trait now exposes
+//! `ecn()` / `set_ce()` for ECN-aware queues; this implementation does not use
+//! them yet.
 //!
 //! ## 8. Queue architecture
 //!

@@ -160,8 +160,9 @@
 //!
 //! The kernel can mark ECN-capable packets (setting the CE codepoint) instead
 //! of dropping them when the drop probability is moderate.  This
-//! implementation always drops.  Adding ECN support would require extending
-//! the `Packet` trait with an ECN field.
+//! implementation always drops.  The `PacketHeader` trait now exposes
+//! `ecn()` / `set_ce()` for ECN-aware queues; this implementation does not use
+//! them yet.
 //!
 //! ## 7. Bytemode (packet-size-scaled probability)
 //!
