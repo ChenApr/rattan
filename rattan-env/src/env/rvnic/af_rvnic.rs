@@ -1,6 +1,6 @@
 use std::{os::fd::AsRawFd, sync::Arc};
 
-use etherparse::{Ethernet2Header, Ipv4Header};
+use etherparse::Ethernet2Header;
 use rvnic::{sys::RattanDesc, RxRing, TxRing};
 use tokio::{
     runtime::Handle,
@@ -72,6 +72,15 @@ fn try_copy_to_umem(desc: &RattanDesc, header: &[u8]) -> Option<()> {
     Some(())
 }
 
+// RvnicPacket does not expose a parsed IP header (its `ether_hdr` returns
+// `None`), so keep `l3_offset` at `None` and preserve the old `ip_hdr()`
+// behavior.
+impl PacketHeader for RvnicPacket {
+    fn l3_offset(&self) -> Option<usize> {
+        None
+    }
+}
+
 impl Packet for RvnicPacket {
     type PacketGenerator = ();
     fn empty(_maximum: usize, _generator: &Self::PacketGenerator) -> Self {
@@ -106,9 +115,6 @@ impl Packet for RvnicPacket {
     }
 
     fn ether_hdr(&self) -> Option<Ethernet2Header> {
-        None
-    }
-    fn ip_hdr(&self) -> Option<Ipv4Header> {
         None
     }
     fn get_timestamp(&self) -> Instant {
