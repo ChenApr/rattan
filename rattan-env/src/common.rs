@@ -105,6 +105,17 @@ pub fn ethernet_l3_offset(frame: &[u8]) -> Option<usize> {
 /// types that expose an IP header, overriding the offset for other layouts.
 pub trait PacketHeader: Packet {
     /// Byte offset of the IP header, shared by both buffer views.
+    ///
+    /// The offset must be valid for both views: `as_slice()` and `as_raw_buffer()`
+    /// must start at the same frame boundary and expose the IP header at the same
+    /// offset. Implementations that cannot guarantee this must override `ip_slice`
+    /// and `ip_slice_mut` as well.
+    ///
+    /// The default implementation recognizes only untagged Ethernet II frames
+    /// carrying IPv4 or IPv6. VLAN-tagged frames, other EtherTypes, and mismatched
+    /// IP version nibbles return `None`; implementations with a different L2 layout
+    /// must override this method. Accessors such as `ip_hdr()` and `ecn()` validate
+    /// the header bytes they need, so truncated IP headers are rejected there.
     fn l3_offset(&self) -> Option<usize> {
         ethernet_l3_offset(self.as_slice())
     }
@@ -135,7 +146,9 @@ pub trait PacketHeader: Packet {
     /// Marks ECT(0) or ECT(1) as CE, updating the IPv4 header checksum.
     ///
     /// Returns `true` for a successful mark or an existing CE codepoint.
-    /// Unsupported or Not-ECT packets return `false` and stay unchanged.
+    /// Returns `false` for Not-ECT packets and for frames not recognized by
+    /// `l3_offset()`; in both cases the packet is left unchanged. Callers that need
+    /// to distinguish the two cases should check `ecn()` first.
     fn set_ce(&mut self) -> bool {
         self.ip_slice_mut().is_some_and(ecn::set_ce)
     }

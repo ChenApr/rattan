@@ -142,7 +142,6 @@ mod test_packet {
         }
     }
 
-    /// How long ago this packet was created, in terms of logical timestamp.
     impl<P: PacketHeader> PacketHeader for TestPacket<P> {
         fn l3_offset(&self) -> Option<usize> {
             self.packet.l3_offset()
@@ -170,6 +169,7 @@ mod test_packet {
     }
 
     impl<P: Packet> TestPacket<P> {
+        /// How long ago this packet was created, in terms of logical timestamp.
         pub fn delay(&self) -> Duration {
             self.get_timestamp() - self.init_timestamp
         }
