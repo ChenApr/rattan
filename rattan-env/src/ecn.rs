@@ -2,6 +2,8 @@
 //!
 //! These functions operate on slices starting at the IP header, so AQMs can read the ECN
 //! codepoint and mark packets with Congestion Experienced (CE) instead of dropping them.
+//! Frame-level recognition (EtherType, VLAN tags, etc.) is handled by
+//! `PacketHeader::l3_offset()`.
 //!
 //! # References
 //!

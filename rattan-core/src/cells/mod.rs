@@ -29,7 +29,7 @@ pub mod token_bucket;
 
 pub use timed_config::TimedConfig;
 
-// For back compatibility
+// For back compatibility; `IpEcn` and `PacketHeader` are re-exported for ergonomics.
 pub use rattan_env::common::{IpEcn, Packet, PacketHeader};
 pub use rattan_env::env::standard::StdPacket;
 

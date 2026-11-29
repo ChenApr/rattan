@@ -132,6 +132,10 @@ pub trait PacketHeader: Packet {
     }
 
     /// Parses the IPv4 header, if present.
+    ///
+    /// This validates the complete IPv4 header, including `IHL` and the options
+    /// length. In contrast, `ecn()` and `set_ce()` only require the 20-byte base
+    /// header, matching Linux `INET_ECN_set_ce()`.
     fn ip_hdr(&self) -> Option<Ipv4Header> {
         Ipv4Header::from_slice(self.ip_slice()?)
             .ok()
