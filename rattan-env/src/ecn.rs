@@ -288,6 +288,7 @@ mod tests {
     fn test_set_ce_ipv4_with_options() {
         let mut header = ipv4_header(IpEcn::Ect1, 0, 7);
         header.options = [1, 1, 1, 0].as_slice().try_into().unwrap(); // NOP, NOP, NOP, EOL
+        header.set_payload_len(100).unwrap();
         header.header_checksum = header.calc_header_checksum();
         let mut frame = ipv4_frame(&header);
         assert_eq!(get_ecn(&frame[ETHERNET_HEADER_LEN..]), Some(IpEcn::Ect1));
