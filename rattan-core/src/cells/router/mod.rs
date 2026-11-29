@@ -145,7 +145,7 @@ pub struct RouterCell<P: Packet, R: RoutingTable> {
 
 impl<P, R> RouterCell<P, R>
 where
-    P: Packet,
+    P: PacketHeader,
     R: RoutingTable,
 {
     pub fn new(

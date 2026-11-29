@@ -10,7 +10,7 @@ pub mod timer;
 pub mod veth;
 
 // Top-level re-exports for ergonomic API
-pub use common::Packet;
+pub use common::{Packet, PacketHeader};
 pub use env::standard::{
     get_container_env, get_std_env, ContainerEnv, StdNetEnv, StdNetEnvConfig, StdNetEnvMode,
 };
