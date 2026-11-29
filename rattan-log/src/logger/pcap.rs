@@ -27,6 +27,11 @@ pub fn add_eth(buf: &mut Vec<u8>, dst_mac: [u8; 6], src_mac: [u8; 6]) {
 
 pub fn add_ip(buf: &mut Vec<u8>, src_ip: u32, dst_ip: u32, pkt_len: u16, ip_id: u16, ip_frag: u16) {
     let ihl_version = 0x45u8; // version=4, ihl=5 (20 bytes)
+
+    // `compact-tcp` and `raw-tcp` logs do not record the IPv4 TOS byte, so
+    // synthetic IPv4 headers use DSCP/ECN 0. `raw-ip` logs keep the original
+    // IPv4 header and are copied into the pcapng file instead of using this
+    // helper.
     let dscp_ecn = 0u8;
     let total_len = pkt_len.saturating_sub(14); // excluding 14B L2 header
     let identification = ip_id;

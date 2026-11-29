@@ -73,6 +73,7 @@ packet log only stores partial information. Artificial fields include:
 - `Checksum`: The TCP checksum is set to `0` for all packets.
 - `Urgent Pointer`: The TCP urgent pointer is set to `0` for all packets.
 - `Options`: The TCP header length is real, but option content is set to `0` for all packets.
+- `DSCP/ECN`: Set to `0` for all packets, because the compact log does not record the IPv4 TOS byte.
 
 Besides, in `raw-tcp` mode, some fields are artificially constructed in the pcapng file, since per-packet
 info in IP headers are not recorded at all. Artificial fields include:
@@ -80,6 +81,9 @@ info in IP headers are not recorded at all. Artificial fields include:
 - `Identification`: Set to `0`.
 - `Flags` : Set to `Don't Fragment`.
 - `Checksum` : Set to `0`, or disabled.
+- `DSCP/ECN` : Set to `0`, because IP headers are not recorded.
+
+In `raw-ip` mode, the full IPv4 header is recorded and copied into the pcapng file, so DSCP/ECN and the other IP header fields are preserved.
 
 #### Python script
 
