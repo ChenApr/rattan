@@ -171,21 +171,27 @@ queue = "DropTail"
 #   except byte_limit (None instead of 2*limit*MTU), mtu (1500 instead of the
 #   device MTU), and the simulator-specific bw_type/seed:
 #   - "packet_limit"    : Queue size in packets numbers (both queues).   Default: 10000
-#                         (None = no limit; 0 = zero-buffer)
+#                         (None = no limit; 0 = zero-buffer, AQM bypassed)
 #   - "byte_limit"      : Queue size in bytes (both queues).             Default: Unlimited
-#                         (None = no limit; 0 = zero-buffer; kernel default
-#                         is 2*limit*MTU)
+#                         (None = no limit; 0 = zero-buffer, AQM bypassed;
+#                         kernel default is 2*limit*MTU)
 #   - "bw_type"         : Type of byte calculation.                      Default: "NetworkLayer"
 #   - "target"          : PI2 target queuing delay.                      Default: 15ms
+#                         (max u32::MAX microseconds, as in kernel)
 #   - "tupdate"         : PI2 probability update interval.               Default: 16ms
+#                         (kernel range: 1us .. u32::MAX nanoseconds)
 #   - "alpha"           : PI2 integral gain, in Hz.                      Default: 0.16
+#                         (max ALPHA_BETA_MAX/256 ~= 8.39MHz)
 #   - "beta"            : PI2 proportional gain, in Hz.                  Default: 3.2
+#                         (same range as alpha)
 #   - "step_threshold"  : L4S step marking threshold, either a sojourn
 #                         time (e.g. "1ms") or a number of packets in
 #                         the L4S queue after dequeue (e.g. 5).          Default: "1ms"
+#                         (time max u32::MAX nanoseconds; packets u32)
 #   - "min_qlen_step"   : Min L4S queue length at enqueue to apply
 #                         step marking.                                 Default: 0
 #   - "coupling_factor" : k, L4S marking prob = k * base prob.           Default: 2.0
+#                         (kernel u8 range [1, 255])
 #   - "c_protection"    : WRR weight (%) of the Classic queue.           Default: 10
 #   - "ecn_mask"        : ECN codepoints sent to the L4S queue:
 #                         "L4sEct" (ECT(1) and CE), "ClaEct" (ECT(0)

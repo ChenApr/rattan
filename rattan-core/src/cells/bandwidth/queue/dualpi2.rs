@@ -136,6 +136,22 @@
 //! - **RNG**: a seedable [`StdRng`] makes runs reproducible.
 //! - **Statistics** (`ecn_mark`, `step_marks`, ...) are not exported; the
 //!   probability and delays are logged at `trace` level on each update.
+//! - **Parameter ranges**: `alpha` / `beta` are bounded to the kernel's
+//!   `ALPHA_BETA_MAX` (a `u32` in 1/256 Hz units); `tupdate` is bounded to the
+//!   kernel's effective `[1 us, u32::MAX ns]`; `target`, `step_threshold`
+//!   (`Time`) and `min_qlen_step` use the kernel's `u32` limits; the kernel's
+//!   `u8` coupling range `[1, 255]` is enforced, with fractional values allowed.
+//! - **Zero-buffer**: `packet_limit = Some(0)` / `byte_limit = Some(0)` is a
+//!   Rattan extension. The AQM wrapper then bypasses this queue entirely, so no
+//!   classification, marking or dropping happens; the kernel's `limit` is >= 1.
+//! - **Reconfiguration**: when shrinking limits, the kernel's direct dequeue
+//!   path pops only the C queue; this implementation also drains the L queue to
+//!   avoid an L-only over-limit stall. `configure()` does not advance the
+//!   logical-time grid; a reconfiguration during an idle period is applied from
+//!   the next event, unlike a continuously running kernel timer.
+//! - **Catch-up cost**: with a non-empty queue, a long logical gap is replayed
+//!   one `tupdate` at a time (O(gap/tupdate)); only the idle fixed point is
+//!   skipped in O(1).
 
 use std::collections::VecDeque;
 
@@ -152,6 +168,20 @@ use crate::cells::PacketHeader;
 
 /// Weights of the WRR scheduler are expressed in percent: `wc + wl = 100`.
 const MAX_WC: u8 = 100;
+
+/// Maximum `alpha` / `beta` accepted by Linux: the netlink value
+/// `ALPHA_BETA_MAX = 2^31 - 1` is in 1/256 Hz units.
+const MAX_ALPHA_BETA_HZ: f64 = ((1u64 << 31) - 1) as f64 / 256.0;
+
+/// Linux stores `pi2_tupdate` and `step_thresh` in `u32` nanoseconds after
+/// converting from microseconds, so their effective maximum is `u32::MAX` ns.
+const MAX_KERNEL_NS: Duration = Duration::from_nanos(u32::MAX as u64);
+
+/// Linux's `target` netlink attribute is a `u32` in microseconds.
+const MAX_KERNEL_US: Duration = Duration::from_micros(u32::MAX as u64);
+
+/// Linux's `TCA_DUALPI2_TUPDATE` policy has a minimum of 1 microsecond.
+const MIN_KERNEL_TUPDATE: Duration = Duration::from_micros(1);
 
 /// Which ECN codepoints are classified into the L-queue.
 ///
@@ -244,40 +274,46 @@ pub struct DualPi2QueueConfig {
     pub byte_limit: Option<usize>,
 
     /// Target queuing delay of the PI controller (for the Classic queue).
+    /// Must be at most `u32::MAX` microseconds, as in the kernel.
     ///
     /// Default: 15 ms.
     #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::duration"))]
     pub target: Duration,
 
-    /// Interval between probability updates.  Must be `> 0`.
+    /// Interval between probability updates.  Must be in
+    /// `[1 us, u32::MAX ns]` (the kernel's effective range).
     ///
     /// Default: 16 ms.
     #[cfg_attr(feature = "serde", serde(with = "crate::utils::serde::duration"))]
     pub tupdate: Duration,
 
-    /// Integral gain, in Hz.  Must be `> 0` and finite.
+    /// Integral gain, in Hz.  Must be in `(0, ALPHA_BETA_MAX/256]`, matching
+    /// the kernel's `u32` netlink value in 1/256 Hz units.
     ///
     /// Default: `0.16`.
     pub alpha: f64,
 
-    /// Proportional gain, in Hz.  Must be `> 0` and finite.
+    /// Proportional gain, in Hz.  Must be in `(0, ALPHA_BETA_MAX/256]`,
+    /// matching the kernel's `u32` netlink value in 1/256 Hz units.
     ///
     /// Default: `3.2`.
     pub beta: f64,
 
-    /// Threshold of the step AQM on the L-queue.
+    /// Threshold of the step AQM on the L-queue.  `Time` thresholds must be at
+    /// most `u32::MAX` nanoseconds, as in the kernel; `Packets` is a `u32`.
     ///
     /// Default: `Time(1 ms)`.
     pub step_threshold: DualPi2StepThreshold,
 
     /// The step AQM only applies to an L4S packet if the L-queue already held at
-    /// least this many packets when it was enqueued.
+    /// least this many packets when it was enqueued.  Must fit in `u32`.
     ///
     /// Default: `0` (always apply).
     pub min_qlen_step: usize,
 
     /// Coupling factor `k` between the base probability and the L4S marking
-    /// probability (`p_CL = k·p'`).  Must be `> 0` and finite.
+    /// probability (`p_CL = k·p'`).  The kernel stores a `u8` in `[1, 255]`;
+    /// this implementation accepts fractional values in that range.
     ///
     /// Default: `2.0` (window fairness between L4S and Classic flows with
     /// equal RTTs).
@@ -353,17 +389,30 @@ impl Default for DualPi2QueueConfig {
 
 impl DualPi2QueueConfig {
     fn validate(&self) -> Result<(), &'static str> {
-        if self.tupdate.is_zero() {
-            return Err("DualPi2QueueConfig: tupdate must be > 0");
+        if self.target > MAX_KERNEL_US {
+            return Err("DualPi2QueueConfig: target must be <= u32::MAX microseconds");
         }
-        if self.alpha <= 0.0 || !self.alpha.is_finite() {
-            return Err("DualPi2QueueConfig: alpha must be > 0 and finite");
+        if self.tupdate < MIN_KERNEL_TUPDATE || self.tupdate > MAX_KERNEL_NS {
+            return Err("DualPi2QueueConfig: tupdate must be in [1us, u32::MAX ns]");
         }
-        if self.beta <= 0.0 || !self.beta.is_finite() {
-            return Err("DualPi2QueueConfig: beta must be > 0 and finite");
+        if self.alpha <= 0.0 || !self.alpha.is_finite() || self.alpha > MAX_ALPHA_BETA_HZ {
+            return Err("DualPi2QueueConfig: alpha must be in (0, ALPHA_BETA_MAX/256]");
         }
-        if self.coupling_factor <= 0.0 || !self.coupling_factor.is_finite() {
-            return Err("DualPi2QueueConfig: coupling_factor must be > 0 and finite");
+        if self.beta <= 0.0 || !self.beta.is_finite() || self.beta > MAX_ALPHA_BETA_HZ {
+            return Err("DualPi2QueueConfig: beta must be in (0, ALPHA_BETA_MAX/256]");
+        }
+        if !self.coupling_factor.is_finite()
+            || !(1.0..=255.0).contains(&self.coupling_factor)
+        {
+            return Err("DualPi2QueueConfig: coupling_factor must be in [1, 255]");
+        }
+        if let DualPi2StepThreshold::Time(threshold) = self.step_threshold {
+            if threshold > MAX_KERNEL_NS {
+                return Err("DualPi2QueueConfig: step_threshold time must be <= u32::MAX ns");
+            }
+        }
+        if self.min_qlen_step > u32::MAX as usize {
+            return Err("DualPi2QueueConfig: min_qlen_step must fit in u32");
         }
         if self.c_protection > MAX_WC {
             return Err("DualPi2QueueConfig: c_protection must be <= 100");
@@ -609,8 +658,8 @@ where
         if credit_changed {
             self.reset_c_protection();
         }
-        // As in the kernel, shrinking the limits drops packets from the head of
-        // the C-queue first, then from the head of the L-queue.
+        // The kernel's direct dequeue path only pops the C queue. We also fall
+        // back to the L queue so an L-only over-limit queue can be drained.
         while self.is_over_limit() {
             let packet = match self.c_queue.pop_front() {
                 Some(packet) => packet,
@@ -788,8 +837,8 @@ mod tests {
     /// never fires, so that `prob` can be set by hand.
     fn frozen_config() -> DualPi2QueueConfig {
         DualPi2QueueConfig {
-            tupdate: Duration::from_secs(3600),
-            step_threshold: DualPi2StepThreshold::Time(Duration::from_secs(3600)),
+            tupdate: Duration::from_secs(4),
+            step_threshold: DualPi2StepThreshold::Time(Duration::from_secs(4)),
             packet_limit: None,
             ..Default::default()
         }
@@ -1248,12 +1297,12 @@ mod tests {
     #[test_log::test]
     fn test_dualpi2_extreme_gains_do_not_produce_nan() {
         let t0 = Instant::now();
-        let mut q = queue(DualPi2QueueConfig {
-            alpha: 1e308,
-            beta: 1e308,
-            target: Duration::ZERO,
-            ..frozen_config()
-        });
+        let mut q = queue(frozen_config());
+        // Bypass validate() to exercise the runtime guard; normal configs are
+        // bounded by MAX_ALPHA_BETA_HZ.
+        q.config.alpha = 1e308;
+        q.config.beta = 1e308;
+        q.config.target = Duration::ZERO;
         q.enqueue(mtu_packet(IpEcn::NotEct, t0));
         // A large positive integral term plus a large negative proportional
         // term gives (+inf) + (-inf); the guard must keep prob finite.
@@ -1348,6 +1397,38 @@ mod tests {
         for invalid in [
             DualPi2QueueConfig {
                 tupdate: Duration::ZERO,
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                tupdate: Duration::from_nanos(1),
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                tupdate: Duration::from_secs(5),
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                target: Duration::from_secs(5000),
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                alpha: MAX_ALPHA_BETA_HZ * 2.0,
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                beta: MAX_ALPHA_BETA_HZ * 2.0,
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                coupling_factor: 0.5,
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                coupling_factor: 256.0,
+                ..Default::default()
+            },
+            DualPi2QueueConfig {
+                step_threshold: DualPi2StepThreshold::Time(Duration::from_secs(5)),
                 ..Default::default()
             },
             DualPi2QueueConfig {
