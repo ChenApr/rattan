@@ -109,25 +109,8 @@ impl QueueEventRecorder {
         let (sender, receiver) = mpsc::sync_channel(BUFFER_RECORDS);
         let writer = match thread::Builder::new()
             .name("aqm-log".into())
-            .spawn(move || {
-                let mut out = BufWriter::with_capacity(64 * 1024, file);
-                let mut records = 0u64;
-                for entry in receiver {
-                    match entry {
-                        EventEntry::Record(event, reason, record) => {
-                            write!(out, "{event},{reason},")?;
-                            record.write(&mut out)?;
-                            records += 1;
-                        }
-                        EventEntry::Finish(dropped) => {
-                            out.flush()?;
-                            writeln!(out, "# complete records={records} dropped={dropped}")?;
-                            return out.flush();
-                        }
-                    }
-                }
-                Err(io::Error::other("AQM log closed without completion"))
-            }) {
+            .spawn(move || write_event_log(file, receiver))
+        {
             Ok(writer) => writer,
             Err(error) => {
                 let _ = std::fs::remove_file(path);
@@ -323,6 +306,26 @@ fn write_log(file: impl Write, receiver: Receiver<LogEntry>) -> io::Result<()> {
     ))
 }
 
+fn write_event_log(file: impl Write, receiver: Receiver<EventEntry>) -> io::Result<()> {
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    let mut records = 0u64;
+    for entry in receiver {
+        match entry {
+            EventEntry::Record(event, reason, record) => {
+                write!(writer, "{event},{reason},")?;
+                record.write(&mut writer)?;
+                records += 1;
+            }
+            EventEntry::Finish(dropped) => {
+                writer.flush()?;
+                writeln!(writer, "# complete records={records} dropped={dropped}")?;
+                return writer.flush();
+            }
+        }
+    }
+    Err(io::Error::other("AQM log closed without completion"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +352,67 @@ mod tests {
             Some("# complete records=2 dropped=0")
         );
         assert_eq!(content.matches("# complete").count(), 1);
+    }
+
+    #[test]
+    fn event_log_counts_saturated_buffer_without_waiting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.csv");
+        let file = std::fs::File::create(&path).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let log = EventLog {
+            sender: Some(sender),
+            writer: None,
+            dropped: AtomicU64::new(0),
+            origin: Instant::now(),
+            path: path.clone(),
+        };
+        let mut recorder = QueueEventRecorder(Arc::new(log));
+        let packet = StdPacket::from_raw_buffer(&[0; 64]);
+        recorder.record(&packet, recorder.0.origin, "arrive", "input");
+        recorder.record(&packet, recorder.0.origin, "arrive", "input");
+        if let Some(log) = Arc::get_mut(&mut recorder.0) {
+            log.writer = Some(thread::spawn(move || write_event_log(file, receiver)));
+        } else {
+            panic!("recorder unexpectedly cloned");
+        }
+        drop(recorder);
+
+        let data = std::fs::read_to_string(path).unwrap();
+        assert_eq!(data.lines().last(), Some("# complete records=1 dropped=1"));
+    }
+
+    #[test]
+    fn event_log_write_error_prevents_completion() {
+        struct FailsOnce {
+            bytes: Vec<u8>,
+            failed: bool,
+        }
+
+        impl Write for FailsOnce {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if !self.failed {
+                    self.failed = true;
+                    return Err(io::Error::other("test write failed"));
+                }
+                self.bytes.write(buf)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut output = FailsOnce {
+            bytes: Vec::new(),
+            failed: false,
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.send(EventEntry::Finish(0)).unwrap();
+        assert!(write_event_log(&mut output, receiver).is_err());
+        assert!(!String::from_utf8(output.bytes)
+            .unwrap()
+            .contains("# complete"));
     }
 
     #[test]

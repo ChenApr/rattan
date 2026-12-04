@@ -1256,6 +1256,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn aqm_log_rejects_unsupported_queue_and_removes_file() -> Result<(), Error> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _guard = rt.enter();
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("aqm.csv");
+        let queue = DropTailQueue::<StdPacket>::new(DropTailQueueConfig::new(
+            None,
+            100,
+            BwType::NetworkLayer,
+        ))
+        .unwrap();
+        let cell = BwCell::new(Bandwidth::from_mbps(1), queue, BwType::NetworkLayer)?;
+        assert!(cell.with_aqm_log(Some(&path)).is_err());
+        assert!(!path.exists());
+        Ok(())
+    }
+
     #[test_log::test]
     fn zero_buffer_bw() -> Result<(), Error> {
         let _span = span!(Level::DEBUG, "test_zero_buffer_bw").entered();

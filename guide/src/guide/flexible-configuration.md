@@ -262,6 +262,9 @@ before forwarding and packets that bypass bandwidth processing are excluded.
 The ECN codepoint is read after the AQM. IPv4 and IPv6 addresses, the IP protocol
 number, and TCP or UDP ports are recorded where available. Use the flow tuple
 and the experiment's port assignments to group packets by congestion control.
+The columns are `t_ns`, `sojourn_ns`, `l3_len`, `ecn`, `proto`, `src_ip`,
+`dst_ip`, `src_port`, and `dst_port`. Unavailable fields are empty; ports are
+present only for TCP and UDP.
 
 Wait for a normal shutdown and check the final comment line. A complete log has
 `# complete records=N dropped=0`, with `N` equal to the number of data rows.

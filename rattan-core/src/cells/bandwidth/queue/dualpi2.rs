@@ -1056,6 +1056,95 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_dualpi2_events_coupled_marks_and_classic_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.csv");
+        let recorder = crate::cells::bandwidth::QueueEventRecorder::open(&path).unwrap();
+        let mut q = queue(DualPi2QueueConfig {
+            drop_early: true,
+            drop_overload: false,
+            coupling_factor: 1.0,
+            ..frozen_config()
+        });
+        q.set_event_recorder(recorder).unwrap();
+        let t0 = Instant::now();
+        // Fill two MTUs while prob is zero, so the fillers do not decide.
+        q.enqueue(mtu_packet(IpEcn::Ect0, t0));
+        q.enqueue(mtu_packet(IpEcn::Ect0, t0));
+        q.prob = 1.0;
+        q.enqueue(mtu_packet(IpEcn::Ect1, t0)); // L4S coupled mark
+        q.enqueue(mtu_packet(IpEcn::Ect0, t0)); // Classic coupled mark
+        q.enqueue(mtu_packet(IpEcn::NotEct, t0)); // Classic drop
+        q.enqueue(mtu_packet(IpEcn::CongestionExperienced, t0)); // already CE
+        drop(q);
+
+        let content = std::fs::read_to_string(path).unwrap();
+        assert_eq!(content.matches("mark,coupled,").count(), 2);
+        assert_eq!(content.matches("drop,pi2,").count(), 1);
+        assert_eq!(
+            content.lines().last(),
+            Some("# complete records=3 dropped=0")
+        );
+    }
+
+    #[test]
+    fn test_dualpi2_events_overload_drops_without_mark() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.csv");
+        let recorder = crate::cells::bandwidth::QueueEventRecorder::open(&path).unwrap();
+        let mut q = queue(DualPi2QueueConfig {
+            drop_early: true,
+            drop_overload: true,
+            coupling_factor: 2.0,
+            ..frozen_config()
+        });
+        q.set_event_recorder(recorder).unwrap();
+        let t0 = Instant::now();
+        q.enqueue(mtu_packet(IpEcn::Ect0, t0));
+        q.enqueue(mtu_packet(IpEcn::Ect0, t0));
+        q.prob = 1.0; // k*p' = 2 > 1, so both classes drop instead of mark
+        q.enqueue(mtu_packet(IpEcn::Ect1, t0));
+        q.enqueue(mtu_packet(IpEcn::Ect0, t0));
+        drop(q);
+
+        let content = std::fs::read_to_string(path).unwrap();
+        assert_eq!(content.matches("mark,").count(), 0);
+        assert_eq!(content.matches("drop,pi2,").count(), 2);
+        assert_eq!(
+            content.lines().last(),
+            Some("# complete records=2 dropped=0")
+        );
+    }
+
+    #[test]
+    fn test_dualpi2_events_reconfigure_drain() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.csv");
+        let recorder = crate::cells::bandwidth::QueueEventRecorder::open(&path).unwrap();
+        let mut q = queue(DualPi2QueueConfig {
+            packet_limit: Some(10),
+            ..frozen_config()
+        });
+        q.set_event_recorder(recorder).unwrap();
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            q.enqueue(mtu_packet(IpEcn::Ect1, t0));
+        }
+        q.configure(DualPi2QueueConfig {
+            packet_limit: Some(1),
+            ..frozen_config()
+        });
+        drop(q);
+
+        let content = std::fs::read_to_string(path).unwrap();
+        assert_eq!(content.matches("drop,reconfigure,").count(), 2);
+        assert_eq!(
+            content.lines().last(),
+            Some("# complete records=2 dropped=0")
+        );
+    }
+
     #[test_log::test]
     fn test_dualpi2_min_qlen_step() {
         let t0 = Instant::now();

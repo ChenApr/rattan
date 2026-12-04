@@ -820,6 +820,7 @@ fn test_dualpi2_queue() {
 
     let temp = tempfile::tempdir().unwrap();
     let queue_log = temp.path().join("dualpi2.csv");
+    let aqm_log = temp.path().join("dualpi2.events.csv");
     let mut config = RattanConfig::<StdPacket, StdNetEnvConfig> {
         env: StdNetEnvConfig {
             mode: StdNetEnvMode::Isolated,
@@ -840,6 +841,7 @@ fn test_dualpi2_queue() {
         None,
     );
     up.queue_log = Some(queue_log.clone());
+    up.aqm_log = Some(aqm_log.clone());
     config.cells.insert(
         "up_bw".to_string(),
         CellBuildConfig::Bw(BwCellBuildConfig::DualPi2(up)),
@@ -1009,6 +1011,15 @@ fn test_dualpi2_queue() {
     }
     assert_eq!(recorded, received);
     assert_eq!(marked, ce);
+
+    let events = std::fs::read_to_string(aqm_log).unwrap();
+    assert!(
+        events.lines().last().unwrap().ends_with("dropped=0"),
+        "AQM log is incomplete"
+    );
+    assert!(events.contains("arrive,input,"), "no arrival events");
+    assert!(events.contains("mark,"), "no mark events");
+    assert!(events.contains("drop,pi2,"), "no AQM drop events");
 }
 
 #[instrument]
