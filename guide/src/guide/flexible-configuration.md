@@ -276,11 +276,26 @@ Set `aqm_log = "bottleneck.events.csv"` on a `Bw` or `BwReplay` cell to record
 arrivals, newly applied CE marks and packet drops. The queue must implement the
 event hook. Unsupported queues return a configuration error. The file uses the
 same timestamp origin and packet fields as `queue_log`, with `event` and `reason`
-columns added. Arrival timestamps refer to admission into the inner queue.
-Marks and AQM drops use the decision time. Runtime buffer reconfiguration drops
-use the time the configuration is applied. A packet already carrying CE does
-not produce another mark event. Use a new file and validate its completion
-footer before analyzing the records.
+columns added. Arrival records use the packet's logical timestamp: the time it
+becomes eligible for the inner queue. Enqueue-time marks and drops use the same
+logical time; dequeue-time marks and drops use the dequeue time. Runtime buffer
+reconfiguration drops use the time the configuration is applied.
+The `mark` event with reason `coupled` is used for both Classic and L4S;
+distinguish flows by the recorded packet tuple (or join `queue_log`). A packet
+already carrying CE does not produce another mark event. The event/reason pairs
+are a closed set for log version 1:
+
+| event | reason | trigger |
+|---|---|---|
+| `arrive` | `input` | packet admitted to the inner queue (or zero-buffer cell input) |
+| `mark` | `coupled` | PI2 coupled mark (Classic or L4S) |
+| `mark` | `step` | L4S step AQM |
+| `drop` | `overlimit` | packet or byte hard limit |
+| `drop` | `pi2` | PI2 drop at enqueue or dequeue |
+| `drop` | `zero_buffer` | zero-buffer cell busy with the previous packet |
+| `drop` | `reconfigure` | runtime limit shrink |
+
+Use a new file and validate its completion footer before analyzing the records.
 
 Both logging paths are construction-time settings. The `Bw` control interface
 reports an error for requests containing these paths. The `BwReplay` runtime
