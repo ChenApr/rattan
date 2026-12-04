@@ -312,7 +312,8 @@ pub struct DualPi2QueueConfig {
     /// Default: `1500`.
     pub mtu: usize,
 
-    /// L2 overhead mode for byte accounting.
+    /// L2 overhead mode for queue byte accounting (`byte_limit` and the 2-MTU
+    /// rule). The bandwidth cell's transmission size uses its own `bw_type`.
     ///
     /// Default: [`BwType::NetworkLayer`] (no overhead).
     #[cfg_attr(
@@ -429,7 +430,8 @@ where
     fn reset_c_protection(&mut self) {
         let wc = i64::from(self.config.c_protection);
         let wl = i64::from(MAX_WC) - wc;
-        self.c_protection_credit = self.mtu() as i64 * (wc - wl);
+        let mtu = i64::try_from(self.mtu()).unwrap_or(i64::MAX);
+        self.c_protection_credit = mtu.saturating_mul(wc - wl);
     }
 
     /// Whether the next dequeue should be served from the L-queue.
@@ -584,10 +586,26 @@ where
         if config.seed != self.config.seed {
             self.rng = StdRng::seed_from_u64(config.seed);
         }
+        let bw_type_changed = config.bw_type != self.config.bw_type;
         let credit_changed = config.c_protection != self.config.c_protection
             || config.mtu != self.config.mtu
-            || config.bw_type != self.config.bw_type;
+            || bw_type_changed;
         self.config = config;
+        if bw_type_changed {
+            // Queued packets were accounted with the old L2 overhead. Recompute
+            // from the packets themselves so that byte_limit checks and the
+            // per-packet subtraction below use the new bw_type consistently;
+            // otherwise changing NetworkLayer -> LinkLayer can underflow
+            // `now_bytes`.
+            let c_bytes = self
+                .c_queue
+                .iter()
+                .fold(0usize, |acc, p| acc.saturating_add(self.get_packet_size(p)));
+            let l_bytes = self.l_queue.iter().fold(0usize, |acc, p| {
+                acc.saturating_add(self.get_packet_size(&p.packet))
+            });
+            self.now_bytes = c_bytes.saturating_add(l_bytes);
+        }
         if credit_changed {
             self.reset_c_protection();
         }
@@ -1257,6 +1275,64 @@ mod tests {
         // 2 * mtu would overflow usize; the saturated threshold keeps this
         // packet below the 2-MTU rule, so PI2 must not drop it.
         assert!(q.dequeue_at(now).is_some());
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_configure_bw_type_recomputes_bytes() {
+        let now = Instant::now();
+        let mut q = queue(DualPi2QueueConfig {
+            byte_limit: None,
+            ..Default::default()
+        });
+        q.enqueue(packet(IpEcn::NotEct, 1500, now));
+        q.enqueue(packet(IpEcn::NotEct, 1500, now));
+        assert_eq!(q.now_bytes, 3000);
+
+        // Changing bw_type must re-account the queued packets with the new L2
+        // overhead; otherwise the subsequent byte-limit check uses stale bytes.
+        q.configure(DualPi2QueueConfig {
+            bw_type: BwType::LinkLayer,
+            byte_limit: None,
+            ..Default::default()
+        });
+        assert_eq!(q.now_bytes, 3076);
+        assert_eq!(q.length(), 2);
+
+        // Shrinking byte_limit after the bw_type change must drop down to the
+        // new accounting (3076 > 3000 -> one 1538-byte packet remains).
+        q.configure(DualPi2QueueConfig {
+            bw_type: BwType::LinkLayer,
+            byte_limit: Some(3000),
+            ..Default::default()
+        });
+        assert_eq!(q.length(), 1);
+        assert_eq!(q.now_bytes, 1538);
+
+        // A zero byte limit drains the queue without underflowing now_bytes.
+        q.configure(DualPi2QueueConfig {
+            bw_type: BwType::LinkLayer,
+            byte_limit: Some(0),
+            ..Default::default()
+        });
+        assert!(q.is_empty());
+        assert_eq!(q.now_bytes, 0);
+
+        // The opposite direction (LinkLayer -> NetworkLayer) must also
+        // re-account, not leave the old L2-inclusive total behind.
+        q.configure(DualPi2QueueConfig {
+            bw_type: BwType::LinkLayer,
+            byte_limit: None,
+            ..Default::default()
+        });
+        q.enqueue(packet(IpEcn::NotEct, 1500, now));
+        q.enqueue(packet(IpEcn::NotEct, 1500, now));
+        assert_eq!(q.now_bytes, 3076);
+        q.configure(DualPi2QueueConfig {
+            bw_type: BwType::NetworkLayer,
+            byte_limit: None,
+            ..Default::default()
+        });
+        assert_eq!(q.now_bytes, 3000);
     }
 
     #[test_log::test]
