@@ -261,14 +261,16 @@ pub enum DualPi2StepThreshold {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DualPi2QueueConfig {
     /// Hard limit on the total number of packets in both queues.  `None` means
-    /// no limit; `Some(0)` makes the queue a zero-buffer.
+    /// no limit; `Some(0)` makes the queue a zero-buffer, which causes the AQM
+    /// wrapper to bypass this queue entirely.
     ///
     /// Default: `Some(10000)`, as in the kernel.
     pub packet_limit: Option<usize>,
 
     /// Hard limit on the total bytes in both queues (L3 length + L2 overhead
     /// from [`bw_type`](Self::bw_type)).  `None` means no limit; `Some(0)`
-    /// makes the queue a zero-buffer.
+    /// makes the queue a zero-buffer, which causes the AQM wrapper to bypass
+    /// this queue entirely.
     ///
     /// Default: `None`.
     pub byte_limit: Option<usize>,
@@ -401,9 +403,7 @@ impl DualPi2QueueConfig {
         if self.beta <= 0.0 || !self.beta.is_finite() || self.beta > MAX_ALPHA_BETA_HZ {
             return Err("DualPi2QueueConfig: beta must be in (0, ALPHA_BETA_MAX/256]");
         }
-        if !self.coupling_factor.is_finite()
-            || !(1.0..=255.0).contains(&self.coupling_factor)
-        {
+        if !self.coupling_factor.is_finite() || !(1.0..=255.0).contains(&self.coupling_factor) {
             return Err("DualPi2QueueConfig: coupling_factor must be in [1, 255]");
         }
         if let DualPi2StepThreshold::Time(threshold) = self.step_threshold {
@@ -831,20 +831,14 @@ mod tests {
 
     /// An Ethernet II frame carrying an IPv6 header with the given ECN codepoint.
     fn ipv6_packet(ecn: IpEcn, timestamp: Instant) -> StdPacket {
-        let mut buf = vec![
-            0x02, 0, 0, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0x02, 0x86, 0xdd,
-        ];
+        let mut buf = vec![0x02, 0, 0, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0x02, 0x86, 0xdd];
         let mut ipv6 = [0u8; 40];
         ipv6[0] = 0x60;
         ipv6[1] = ecn.value() << 4;
         ipv6[6] = 59; // no next header
         ipv6[7] = 64;
-        ipv6[8..24].copy_from_slice(&[
-            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-        ]);
-        ipv6[24..40].copy_from_slice(&[
-            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-        ]);
+        ipv6[8..24].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        ipv6[24..40].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
         buf.extend_from_slice(&ipv6);
         crate::cells::TestPacket::<StdPacket>::with_timestamp(&buf, timestamp).packet
     }
