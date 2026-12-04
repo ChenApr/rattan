@@ -72,7 +72,7 @@
 //! |--------|--------|---------------------|
 //! | trigger | `hrtimer` firing every `tupdate` | catch-up at the start of every `enqueue()` / `dequeue_at()` |
 //! | delays used | head-of-line delays at the moment the timer fires | head-of-line delays at each grid instant |
-//! | grid origin | qdisc creation | first packet seen by the queue |
+//! | grid origin | qdisc creation | first event (enqueue or dequeue) seen by the queue |
 //! | runs while idle? | yes | yes (the missed grid instants are replayed) |
 //!
 //! The simulator runs on *logical* time, so a wall-clock timer cannot fire at
@@ -455,8 +455,13 @@ where
             return;
         };
         while next_update <= now {
-            if self.is_empty() && self.prob == 0.0 && self.last_qdelay.is_zero() {
+            let idle_fixed_point = self.is_empty()
+                && self.last_qdelay.is_zero()
+                && (self.prob == 0.0 || self.config.target.is_zero());
+            if idle_fixed_point {
                 // Idle fixed point: all remaining updates up to `now` are no-ops.
+                // With target = 0, an empty queue has delta = 0 even when prob
+                // is nonzero, so the probability would never decay to zero.
                 let skipped = (now - next_update).as_nanos() / tupdate.as_nanos() + 1;
                 next_update += Duration::from_nanos((skipped * tupdate.as_nanos()) as u64);
                 break;
@@ -480,7 +485,16 @@ where
             + self.config.beta * (qdelay_secs - self.last_qdelay.as_secs_f64());
         self.last_qdelay = qdelay;
 
-        let mut prob = (self.prob + delta).clamp(0.0, 1.0);
+        let new_prob = self.prob + delta;
+        let mut prob = if new_prob.is_nan() {
+            // The kernel's fixed-point arithmetic cannot produce NaN. With
+            // extreme (but finite) gains, f64 can overflow to +inf and -inf,
+            // whose sum is NaN; keep the last finite probability instead of
+            // silently disabling all mark/drop decisions.
+            self.prob
+        } else {
+            new_prob.clamp(0.0, 1.0)
+        };
         if !self.config.drop_overload {
             // Cap the L4S marking probability at 100% to keep window fairness.
             prob = prob.min(1.0 / self.config.coupling_factor);
@@ -505,7 +519,7 @@ where
     /// Must be called with `now_bytes` not including `packet`.
     fn must_drop(&mut self, packet: &mut P, is_l4s: bool) -> bool {
         // Never mark or drop if the standing queue is less than 2 MTUs.
-        if self.now_bytes < 2 * self.mtu() {
+        if self.now_bytes < self.mtu().saturating_mul(2) {
             return false;
         }
         let prob = self.prob;
@@ -1187,6 +1201,62 @@ mod tests {
             }
             assert_eq!(q.prob, cap);
         }
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_zero_target_idle_is_noop() {
+        let t0 = Instant::now();
+        let config = DualPi2QueueConfig {
+            target: Duration::ZERO,
+            ..Default::default()
+        };
+        let mut q = queue(config.clone());
+        q.enqueue(mtu_packet(IpEcn::NotEct, t0));
+        q.prob = 0.5;
+        assert!(q.dequeue_at(t0).is_some());
+        assert!(q.is_empty());
+
+        let later = t0 + Duration::from_secs(3600);
+        q.enqueue(mtu_packet(IpEcn::NotEct, later));
+        // With target = 0 and an empty queue every update is a no-op, so the
+        // idle shortcut must advance directly to the first grid point > later.
+        assert_eq!(q.prob, 0.5);
+        assert_eq!(q.last_qdelay, Duration::ZERO);
+        let next = q.next_update.unwrap();
+        assert!(next > later && next - later <= config.tupdate);
+        assert_eq!((next - t0).as_nanos() % config.tupdate.as_nanos(), 0);
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_extreme_gains_do_not_produce_nan() {
+        let t0 = Instant::now();
+        let mut q = queue(DualPi2QueueConfig {
+            alpha: 1e308,
+            beta: 1e308,
+            target: Duration::ZERO,
+            ..frozen_config()
+        });
+        q.enqueue(mtu_packet(IpEcn::NotEct, t0));
+        // A large positive integral term plus a large negative proportional
+        // term gives (+inf) + (-inf); the guard must keep prob finite.
+        q.last_qdelay = Duration::from_secs(20);
+        q.update_probability(t0 + Duration::from_secs(10));
+        assert!(q.prob.is_finite(), "prob = {}", q.prob);
+        assert!((0.0..=1.0).contains(&q.prob));
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_huge_mtu_does_not_overflow() {
+        let now = Instant::now();
+        let mut q = queue(DualPi2QueueConfig {
+            mtu: usize::MAX,
+            ..frozen_config()
+        });
+        q.prob = 1.0;
+        q.enqueue(mtu_packet(IpEcn::NotEct, now));
+        // 2 * mtu would overflow usize; the saturated threshold keeps this
+        // packet below the 2-MTU rule, so PI2 must not drop it.
+        assert!(q.dequeue_at(now).is_some());
     }
 
     #[test_log::test]
