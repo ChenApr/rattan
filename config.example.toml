@@ -142,6 +142,8 @@ bandwidth = "1Gbps 200Mbps"
 # - "DropTail" : DropTail queue
 # - "DropHead" : DropHead queue
 # - "CoDel"    : CoDel queue
+# - "Red"      : RED queue
+# - "Pie"      : PIE queue
 # - "DualPi2"  : DualPI2 coupled AQM for L4S (RFC 9332)
 #
 # Default: "Infinite"
@@ -165,9 +167,14 @@ queue = "DropTail"
 #   - "target"       : CoDel Target Delay.             Default: 5ms
 #   - "mtu"          : MTU for CoDel decision.         Default: 1500
 #
-# - For DualPi2 queue, we have 16 fields (defaults follow the Linux kernel):
+# - For DualPi2 queue, we have 16 fields.  Defaults follow the Linux kernel
+#   except byte_limit (None instead of 2*limit*MTU), mtu (1500 instead of the
+#   device MTU), and the simulator-specific bw_type/seed:
 #   - "packet_limit"    : Queue size in packets numbers (both queues).   Default: 10000
+#                         (None = no limit; 0 = zero-buffer)
 #   - "byte_limit"      : Queue size in bytes (both queues).             Default: Unlimited
+#                         (None = no limit; 0 = zero-buffer; kernel default
+#                         is 2*limit*MTU)
 #   - "bw_type"         : Type of byte calculation.                      Default: "NetworkLayer"
 #   - "target"          : PI2 target queuing delay.                      Default: 15ms
 #   - "tupdate"         : PI2 probability update interval.               Default: 16ms
@@ -175,16 +182,17 @@ queue = "DropTail"
 #   - "beta"            : PI2 proportional gain, in Hz.                  Default: 3.2
 #   - "step_threshold"  : L4S step marking threshold, either a sojourn
 #                         time (e.g. "1ms") or a number of packets in
-#                         the L4S queue (e.g. 5).                        Default: "1ms"
-#   - "min_qlen_step"   : Min L4S queue length to apply step marking.    Default: 0
+#                         the L4S queue after dequeue (e.g. 5).          Default: "1ms"
+#   - "min_qlen_step"   : Min L4S queue length at enqueue to apply
+#                         step marking.                                 Default: 0
 #   - "coupling_factor" : k, L4S marking prob = k * base prob.           Default: 2.0
 #   - "c_protection"    : WRR weight (%) of the Classic queue.           Default: 10
 #   - "ecn_mask"        : ECN codepoints sent to the L4S queue:
 #                         "L4sEct" (ECT(1) and CE), "ClaEct" (ECT(0)
 #                         and CE) or "AnyEct" (any ECT and CE).          Default: "L4sEct"
 #   - "drop_early"      : Drop/mark at enqueue instead of dequeue.       Default: false
-#   - "drop_overload"   : Drop L4S packets when overloaded, instead of
-#                         only marking them.                             Default: true
+#   - "drop_overload"   : When k*p' > 1, drop L4S packets with p'^2;
+#                         otherwise only mark them.                     Default: true
 #   - "mtu"             : MTU for the 2-MTU rule and WRR credit.         Default: 1500
 #   - "seed"            : Seed of the random number generator.           Default: 42
 #   For example: queue_config = { step_threshold = "2ms", ecn_mask = "AnyEct" }

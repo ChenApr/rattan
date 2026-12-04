@@ -195,7 +195,10 @@ pub enum DualPi2StepThreshold {
 
 /// Configuration for a [`DualPi2Queue`].
 ///
-/// All defaults follow the Linux kernel (`dualpi2_reset_default()`).
+/// Defaults follow the Linux kernel (`dualpi2_reset_default()`) except where
+/// noted below: `byte_limit` is `None` instead of the kernel's
+/// `2 · limit · MTU`, `mtu` is configured (default 1500) instead of the device
+/// MTU, and `bw_type` / `seed` are simulator-specific.
 ///
 /// | Field | Kernel (`tc qdisc ... dualpi2`) | Default |
 /// |-------|---------------------------------|---------|
@@ -234,7 +237,8 @@ pub struct DualPi2QueueConfig {
     pub packet_limit: Option<usize>,
 
     /// Hard limit on the total bytes in both queues (L3 length + L2 overhead
-    /// from [`bw_type`](Self::bw_type)).  `None` means no limit.
+    /// from [`bw_type`](Self::bw_type)).  `None` means no limit; `Some(0)`
+    /// makes the queue a zero-buffer.
     ///
     /// Default: `None`.
     pub byte_limit: Option<usize>,

@@ -24,6 +24,12 @@ use crate::{
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+/// Bandwidth cell configuration, tagged by `queue` in TOML/JSON.
+///
+/// `P` is bounded by [`PacketHeader`] rather than [`Packet`] because the
+/// [`DualPi2`](Self::DualPi2) variant needs IP-header access for ECN
+/// classification. This narrows the bound for every queue variant; custom
+/// packet types used with bandwidth cells must implement `PacketHeader`.
 #[cfg_attr(
     feature = "serde",
     derive(Serialize, Deserialize),
@@ -69,6 +75,11 @@ impl_bw_cell_into_factory!(
     DualPi2Queue: PacketHeader
 );
 
+/// Bandwidth replay cell configuration, tagged by `queue` in TOML/JSON.
+///
+/// `P: PacketHeader` is required for the same reason as
+/// [`BwCellBuildConfig`]: the [`DualPi2`](Self::DualPi2) variant needs IP-header
+/// access for ECN classification.
 #[cfg_attr(
     feature = "serde",
     derive(Serialize, Deserialize),

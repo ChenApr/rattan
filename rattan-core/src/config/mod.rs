@@ -28,6 +28,10 @@ pub use spy::*;
 pub use token_bucket::*;
 
 /// Configuration for the whole Rattan system.
+///
+/// `P: PacketHeader` is required because the bandwidth cell configs include
+/// the [`DualPi2`](crate::cells::bandwidth::queue::DualPi2Queue) queue, which
+/// needs IP-header access for ECN classification.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize), serde(bound = ""))]
 #[derive(Clone, Debug)]
 pub struct RattanConfig<P: PacketHeader, EC: RattanEnvConfig> {
@@ -99,6 +103,10 @@ impl RattanGeneralConfig {
     }
 }
 
+/// Build configuration for one cell, tagged by `type` in TOML/JSON.
+///
+/// `P: PacketHeader` follows from [`BwCellBuildConfig`], whose `DualPi2`
+/// variant needs IP-header access.
 #[cfg_attr(
     feature = "serde",
     derive(Serialize, Deserialize),
