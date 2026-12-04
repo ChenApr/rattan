@@ -256,7 +256,8 @@ queue_log = "bottleneck.queue.csv"
 
 The CSV contains one row per packet forwarded by the bandwidth cell. It records the
 logical start of transmission (`t_ns`, in nanoseconds relative to the header's
-`base_unix_us`) and the time from logical arrival to that start (`sojourn_ns`).
+`base_unix_us`; it can be negative if the start precedes that epoch) and the time
+from logical arrival to that start (`sojourn_ns`).
 The waiting time excludes serialization and propagation. Packets dropped
 before forwarding and packets that bypass bandwidth processing are excluded.
 The ECN codepoint is read after the AQM. IPv4 and IPv6 addresses, the IP protocol

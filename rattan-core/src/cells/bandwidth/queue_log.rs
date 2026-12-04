@@ -28,10 +28,7 @@ fn write_queue_header(writer: &mut impl Write, origin_unix_us: u64) -> io::Resul
 }
 
 fn write_aqm_header(writer: &mut impl Write, origin_unix_us: u64) -> io::Result<()> {
-    writeln!(
-        writer,
-        "# aqm_log_version=1 base_unix_us={origin_unix_us}"
-    )?;
+    writeln!(writer, "# aqm_log_version=1 base_unix_us={origin_unix_us}")?;
     writeln!(writer, "event,reason,{HEADER}")
 }
 
@@ -384,18 +381,13 @@ mod tests {
 
     #[test]
     fn event_log_write_error_prevents_completion() {
-        struct FailsOnce {
+        struct Fails {
             bytes: Vec<u8>,
-            failed: bool,
         }
 
-        impl Write for FailsOnce {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                if !self.failed {
-                    self.failed = true;
-                    return Err(io::Error::other("test write failed"));
-                }
-                self.bytes.write(buf)
+        impl Write for Fails {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("test write failed"))
             }
 
             fn flush(&mut self) -> io::Result<()> {
@@ -403,10 +395,7 @@ mod tests {
             }
         }
 
-        let mut output = FailsOnce {
-            bytes: Vec::new(),
-            failed: false,
-        };
+        let mut output = Fails { bytes: Vec::new() };
         let (sender, receiver) = mpsc::sync_channel(1);
         sender.send(EventEntry::Finish(0)).unwrap();
         assert!(write_event_log(&mut output, receiver).is_err());
@@ -478,18 +467,13 @@ mod tests {
 
     #[test]
     fn queue_log_write_error_prevents_completion() {
-        struct FailsOnce {
+        struct Fails {
             bytes: Vec<u8>,
-            failed: bool,
         }
 
-        impl Write for FailsOnce {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                if !self.failed {
-                    self.failed = true;
-                    return Err(io::Error::other("test write failed"));
-                }
-                self.bytes.write(buf)
+        impl Write for Fails {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("test write failed"))
             }
 
             fn flush(&mut self) -> io::Result<()> {
@@ -497,10 +481,7 @@ mod tests {
             }
         }
 
-        let mut output = FailsOnce {
-            bytes: Vec::new(),
-            failed: false,
-        };
+        let mut output = Fails { bytes: Vec::new() };
         let (sender, receiver) = mpsc::sync_channel(1);
         sender.send(LogEntry::Finish { dropped: 0 }).unwrap();
         assert!(write_log(&mut output, receiver).is_err());
