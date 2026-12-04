@@ -19,6 +19,22 @@ use crate::radix::BASE_TS;
 const BUFFER_RECORDS: usize = 8192;
 const HEADER: &str = "t_ns,sojourn_ns,l3_len,ecn,proto,src_ip,dst_ip,src_port,dst_port";
 
+fn write_queue_header(writer: &mut impl Write, origin_unix_us: u64) -> io::Result<()> {
+    writeln!(
+        writer,
+        "# queue_log_version=1 base_unix_us={origin_unix_us}"
+    )?;
+    writeln!(writer, "{HEADER}")
+}
+
+fn write_aqm_header(writer: &mut impl Write, origin_unix_us: u64) -> io::Result<()> {
+    writeln!(
+        writer,
+        "# aqm_log_version=1 base_unix_us={origin_unix_us}"
+    )?;
+    writeln!(writer, "event,reason,{HEADER}")
+}
+
 struct IpFields {
     ecn: u8,
     protocol: u8,
@@ -84,14 +100,17 @@ enum EventEntry {
 impl QueueEventRecorder {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let (_, unix_us, origin) = *BASE_TS;
-        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        if let Err(error) = write_aqm_header(&mut file, unix_us) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
         let (sender, receiver) = mpsc::sync_channel(BUFFER_RECORDS);
-        let writer = thread::Builder::new()
+        let writer = match thread::Builder::new()
             .name("aqm-log".into())
             .spawn(move || {
                 let mut out = BufWriter::with_capacity(64 * 1024, file);
-                writeln!(out, "# aqm_log_version=1 base_unix_us={unix_us}")?;
-                writeln!(out, "event,reason,{HEADER}")?;
                 let mut records = 0u64;
                 for entry in receiver {
                     match entry {
@@ -108,7 +127,13 @@ impl QueueEventRecorder {
                     }
                 }
                 Err(io::Error::other("AQM log closed without completion"))
-            })?;
+            }) {
+            Ok(writer) => writer,
+            Err(error) => {
+                let _ = std::fs::remove_file(path);
+                return Err(error);
+            }
+        };
         Ok(Self(Arc::new(EventLog {
             sender: Some(sender),
             writer: Some(writer),
@@ -158,10 +183,16 @@ impl Drop for EventLog {
         }
         if let Some(writer) = self.writer.take() {
             match writer.join() {
-                Ok(Ok(())) if dropped == 0 => {}
-                result => {
-                    tracing::error!(path = %self.path.display(), dropped, ?result, "AQM log incomplete")
+                Ok(Ok(())) if dropped > 0 => tracing::warn!(
+                    path = %self.path.display(),
+                    dropped,
+                    "AQM log lost records"
+                ),
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::error!(path = %self.path.display(), %error, "AQM log write failed")
                 }
+                Err(_) => tracing::error!(path = %self.path.display(), "AQM log writer panicked"),
             }
         }
     }
@@ -201,11 +232,23 @@ enum LogEntry {
 impl DequeueRecorder {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         let (_, origin_unix_us, origin) = *BASE_TS;
-        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        if let Err(error) = write_queue_header(&mut file, origin_unix_us) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
         let (sender, receiver) = mpsc::sync_channel(BUFFER_RECORDS);
-        let writer = thread::Builder::new()
+        let writer = match thread::Builder::new()
             .name("queue-log".into())
-            .spawn(move || write_log(file, receiver, origin_unix_us))?;
+            .spawn(move || write_log(file, receiver))
+        {
+            Ok(writer) => writer,
+            Err(error) => {
+                let _ = std::fs::remove_file(path);
+                return Err(error);
+            }
+        };
         Ok(Self {
             sender: Some(sender),
             writer: Some(writer),
@@ -259,17 +302,8 @@ impl Drop for DequeueRecorder {
     }
 }
 
-fn write_log(
-    file: impl Write,
-    receiver: Receiver<LogEntry>,
-    origin_unix_us: u64,
-) -> io::Result<()> {
+fn write_log(file: impl Write, receiver: Receiver<LogEntry>) -> io::Result<()> {
     let mut writer = BufWriter::with_capacity(64 * 1024, file);
-    writeln!(
-        writer,
-        "# queue_log_version=1 base_unix_us={origin_unix_us}"
-    )?;
-    writeln!(writer, "{HEADER}")?;
     let mut written = 0u64;
     for entry in receiver {
         match entry {
@@ -372,7 +406,7 @@ mod tests {
         log.record(&packet, log.origin, Duration::ZERO);
         log.record(&packet, log.origin, Duration::ZERO);
 
-        log.writer = Some(thread::spawn(move || write_log(file, receiver, 0)));
+        log.writer = Some(thread::spawn(move || write_log(file, receiver)));
         drop(log);
         let data = std::fs::read_to_string(path).unwrap();
         assert_eq!(data.lines().last(), Some("# complete records=1 dropped=1"));
@@ -405,9 +439,28 @@ mod tests {
         };
         let (sender, receiver) = mpsc::sync_channel(1);
         sender.send(LogEntry::Finish { dropped: 0 }).unwrap();
-        assert!(write_log(&mut output, receiver, 0).is_err());
+        assert!(write_log(&mut output, receiver).is_err());
         assert!(!String::from_utf8(output.bytes)
             .unwrap()
             .contains("# complete"));
+    }
+
+    #[test]
+    fn log_header_write_errors_are_reported() {
+        struct Fails;
+
+        impl Write for Fails {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("header write failed"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut output = Fails;
+        assert!(write_queue_header(&mut output, 0).is_err());
+        assert!(write_aqm_header(&mut output, 0).is_err());
     }
 }

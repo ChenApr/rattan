@@ -299,8 +299,10 @@ Use a new file and validate its completion footer before analyzing the records.
 
 Both logging paths are construction-time settings. The `Bw` control interface
 reports an error for requests containing these paths. The `BwReplay` runtime
-schema covers traces, queue configuration and bandwidth accounting. Event logging
-uses an independent bounded writer so that forwarding does not wait for disk writes.
+schema covers traces, queue configuration and bandwidth accounting. Each enabled
+log uses an independent bounded writer so that forwarding does not wait for disk
+writes. Dropping the cell flushes the writer and waits for it to finish; a hung
+filesystem can delay shutdown.
 
 ### Links Section
 
