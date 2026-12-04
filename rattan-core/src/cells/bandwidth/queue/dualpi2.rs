@@ -829,6 +829,26 @@ mod tests {
         packet(ecn, 1500, timestamp)
     }
 
+    /// An Ethernet II frame carrying an IPv6 header with the given ECN codepoint.
+    fn ipv6_packet(ecn: IpEcn, timestamp: Instant) -> StdPacket {
+        let mut buf = vec![
+            0x02, 0, 0, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0x02, 0x86, 0xdd,
+        ];
+        let mut ipv6 = [0u8; 40];
+        ipv6[0] = 0x60;
+        ipv6[1] = ecn.value() << 4;
+        ipv6[6] = 59; // no next header
+        ipv6[7] = 64;
+        ipv6[8..24].copy_from_slice(&[
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+        ipv6[24..40].copy_from_slice(&[
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        ]);
+        buf.extend_from_slice(&ipv6);
+        crate::cells::TestPacket::<StdPacket>::with_timestamp(&buf, timestamp).packet
+    }
+
     fn queue(config: DualPi2QueueConfig) -> DualPi2Queue<StdPacket> {
         DualPi2Queue::new(config).unwrap()
     }
@@ -1324,6 +1344,161 @@ mod tests {
         // 2 * mtu would overflow usize; the saturated threshold keeps this
         // packet below the 2-MTU rule, so PI2 must not drop it.
         assert!(q.dequeue_at(now).is_some());
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_probability_uses_c_head_delay_too() {
+        let t0 = Instant::now();
+        let mut q = queue(Default::default());
+        q.enqueue(mtu_packet(IpEcn::NotEct, t0));
+        q.enqueue(mtu_packet(IpEcn::Ect1, t0 + 10 * MS));
+        q.dequeue_at(t0 + 16 * MS);
+        assert_eq!(q.last_qdelay, 16 * MS, "C-queue head delay is larger");
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_ipv6_classification_and_step_marking() {
+        let t0 = Instant::now();
+        let mut q = queue(DualPi2QueueConfig {
+            step_threshold: DualPi2StepThreshold::Time(Duration::ZERO),
+            ..Default::default()
+        });
+        q.enqueue(ipv6_packet(IpEcn::Ect1, t0));
+        assert_eq!(q.l_queue.len(), 1, "IPv6 ECT(1) must enter the L-queue");
+        let p = q.dequeue_at(t0 + MS).unwrap();
+        assert_eq!(p.ecn(), Some(IpEcn::CongestionExperienced));
+
+        let mut q = queue(Default::default());
+        q.enqueue(ipv6_packet(IpEcn::NotEct, t0));
+        assert_eq!(q.c_queue.len(), 1, "IPv6 Not-ECT must be Classic");
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_c_protection_endpoints() {
+        let now = Instant::now();
+        for (c_protection, expect_l4s) in [(100, false), (0, true)] {
+            let mut q = queue(DualPi2QueueConfig {
+                c_protection,
+                ..frozen_config()
+            });
+            q.enqueue(mtu_packet(IpEcn::Ect1, now));
+            q.enqueue(mtu_packet(IpEcn::NotEct, now));
+            let p = q.dequeue_at(now).unwrap();
+            assert_eq!(
+                p.ecn() == Some(IpEcn::Ect1),
+                expect_l4s,
+                "unexpected first queue at c_protection={c_protection}"
+            );
+        }
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_seed_reproducibility() {
+        let mut a = queue(frozen_config());
+        let mut b = queue(frozen_config());
+        let seq_a: Vec<bool> = (0..1000).map(|_| a.roll(0.5)).collect();
+        let seq_b: Vec<bool> = (0..1000).map(|_| b.roll(0.5)).collect();
+        assert_eq!(seq_a, seq_b, "same seed must reproduce the RNG stream");
+
+        let mut c = queue(DualPi2QueueConfig {
+            seed: 43,
+            ..frozen_config()
+        });
+        let seq_c: Vec<bool> = (0..1000).map(|_| c.roll(0.5)).collect();
+        assert_ne!(seq_a, seq_c, "different seeds should diverge");
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_zero_limit_enqueue_drops() {
+        let now = Instant::now();
+        for (packet_limit, byte_limit) in [(Some(0), None), (None, Some(0))] {
+            let mut q = queue(DualPi2QueueConfig {
+                packet_limit,
+                byte_limit,
+                ..Default::default()
+            });
+            assert!(q.is_zero_buffer());
+            q.enqueue(mtu_packet(IpEcn::NotEct, now));
+            assert_eq!(q.length(), 0);
+            assert_eq!(q.now_bytes, 0);
+        }
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_config_range_boundaries() {
+        let config = DualPi2QueueConfig {
+            target: MAX_KERNEL_US,
+            tupdate: MAX_KERNEL_NS,
+            alpha: MAX_ALPHA_BETA_HZ,
+            beta: MAX_ALPHA_BETA_HZ,
+            step_threshold: DualPi2StepThreshold::Time(MAX_KERNEL_NS),
+            min_qlen_step: u32::MAX as usize,
+            coupling_factor: 255.0,
+            ..Default::default()
+        };
+        assert!(DualPi2Queue::<StdPacket>::new(config).is_ok());
+    }
+
+    #[test_log::test]
+    fn test_dualpi2_configure_shrink_order() {
+        let now = Instant::now();
+        let mut q = queue(DualPi2QueueConfig {
+            packet_limit: None,
+            ..frozen_config()
+        });
+        q.enqueue(mtu_packet(IpEcn::NotEct, now)); // C
+        q.enqueue(mtu_packet(IpEcn::Ect1, now)); // L
+        q.enqueue(packet(IpEcn::NotEct, 1000, now)); // C
+        q.enqueue(packet(IpEcn::Ect1, 1000, now)); // L
+        assert_eq!((q.c_queue.len(), q.l_queue.len()), (2, 2));
+        q.configure(DualPi2QueueConfig {
+            packet_limit: Some(2),
+            ..frozen_config()
+        });
+        assert_eq!((q.c_queue.len(), q.l_queue.len()), (0, 2));
+        assert_eq!(q.now_bytes, 2500);
+
+        // L-only over-limit must be drained by the L fallback.
+        let mut q = queue(DualPi2QueueConfig {
+            packet_limit: None,
+            ..frozen_config()
+        });
+        for _ in 0..4 {
+            q.enqueue(mtu_packet(IpEcn::Ect1, now));
+        }
+        q.configure(DualPi2QueueConfig {
+            packet_limit: Some(2),
+            ..frozen_config()
+        });
+        assert_eq!((q.c_queue.len(), q.l_queue.len()), (0, 2));
+        assert_eq!(q.now_bytes, 3000);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test_log::test]
+    fn test_dualpi2_config_toml() {
+        use figment::providers::{Format, Toml};
+        use figment::Figment;
+
+        let config: DualPi2QueueConfig = Figment::new()
+            .merge(Toml::string(
+                r#"
+                step_threshold = "2ms"
+                ecn_mask = "AnyEct"
+                target = "20ms"
+                "#,
+            ))
+            .extract()
+            .unwrap();
+        assert_eq!(config.step_threshold, DualPi2StepThreshold::Time(2 * MS));
+        assert_eq!(config.ecn_mask, DualPi2EcnMask::AnyEct);
+        assert_eq!(config.target, 20 * MS);
+
+        let config: DualPi2QueueConfig = Figment::new()
+            .merge(Toml::string("step_threshold = 5"))
+            .extract()
+            .unwrap();
+        assert_eq!(config.step_threshold, DualPi2StepThreshold::Packets(5));
     }
 
     #[test_log::test]
