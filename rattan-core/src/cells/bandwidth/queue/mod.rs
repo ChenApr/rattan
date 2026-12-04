@@ -162,7 +162,7 @@ where
 
     /// Installs an event sink. Unsupported queues reject logging explicitly.
     fn set_event_recorder(&mut self, _recorder: QueueEventRecorder) -> Result<(), &'static str> {
-        Err("AQM event logging is unsupported for this queue")
+        Err("this queue type does not support AQM event logging")
     }
 
     fn enqueue(&mut self, packet: P);

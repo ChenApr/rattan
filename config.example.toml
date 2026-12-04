@@ -140,6 +140,11 @@ bandwidth = "1Gbps 200Mbps"
 # Use a new file in an existing directory. The setting only applies at startup.
 # queue_log = "up_1.queue.csv"
 
+# Optional CSV path for AQM events (arrival, new CE mark, drop).
+# Only the DualPi2 queue supports event logging. Use a new file in an existing
+# directory. The setting only applies at startup.
+# aqm_log = "up_1.events.csv"
+
 # Queue type
 # Possible values:
 # - "Infinite" : Infinite queue

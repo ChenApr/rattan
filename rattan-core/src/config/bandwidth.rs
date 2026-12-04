@@ -116,8 +116,11 @@ where
     pub trace: String,
     pub queue_config: Option<Q::Config>,
     pub bw_type: Option<BwType>,
-    /// Optional CSV path for recording transmission starts. Set at build time.
+    /// Optional CSV path for per-packet queue sojourn and transmission starts.
+    /// Set at build time.
     pub queue_log: Option<PathBuf>,
+    /// Optional CSV path for arrival, new CE mark and drop events.
+    /// Set at build time.
     pub aqm_log: Option<PathBuf>,
 }
 

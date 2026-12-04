@@ -396,9 +396,11 @@ where
     pub bandwidth: Option<Bandwidth>,
     pub queue_config: Option<Q::Config>,
     pub bw_type: Option<BwType>,
-    /// Optional CSV path for recording transmission starts. Set at build time.
+    /// Optional CSV path for per-packet queue sojourn and transmission starts.
+    /// Set at build time.
     pub queue_log: Option<PathBuf>,
-    /// Optional arrival, mark and drop event CSV. Set at build time.
+    /// Optional CSV path for arrival, new CE mark and drop events.
+    /// Set at build time.
     pub aqm_log: Option<PathBuf>,
 }
 
@@ -552,18 +554,28 @@ where
         })
     }
 
-    pub(crate) fn with_aqm_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
+    /// Attaches an AQM event log. The path must not exist and the queue must
+    /// support event logging (currently `DualPi2`); otherwise construction fails.
+    pub fn with_aqm_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
         if let Some(path) = path {
-            let recorder = QueueEventRecorder::open(path).map_err(Error::IoError)?;
-            self.egress
-                .packet_queue
-                .set_event_recorder(recorder)
-                .map_err(|e| Error::ConfigError(e.into()))?;
+            let recorder = open_aqm_log(path)?;
+            if let Err(error) = self.egress.packet_queue.set_event_recorder(recorder) {
+                // The recorder created the file; remove it when the queue
+                // rejects logging so a failed build does not leave an empty
+                // log that looks valid.
+                let _ = std::fs::remove_file(path);
+                return Err(Error::ConfigError(format!(
+                    "Cannot enable AQM log {}: {error}",
+                    path.display()
+                )));
+            }
         }
         Ok(self)
     }
 
-    pub(crate) fn with_queue_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
+    /// Attaches a per-packet queue log. The path must not exist; the log is
+    /// opened when the cell is built and flushed when the cell is dropped.
+    pub fn with_queue_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
         self.egress.dequeue_recorder = open_queue_log(path)?;
         Ok(self)
     }
@@ -579,6 +591,15 @@ fn open_queue_log(path: Option<&Path>) -> Result<Option<DequeueRecorder>, Error>
         })
     })
     .transpose()
+}
+
+fn open_aqm_log(path: &Path) -> Result<QueueEventRecorder, Error> {
+    QueueEventRecorder::open(path).map_err(|err| {
+        Error::IoError(std::io::Error::new(
+            err.kind(),
+            format!("Cannot open AQM log {}: {err}", path.display()),
+        ))
+    })
 }
 
 type BwReplayCellIngress<P> = BwCellIngress<P>;
@@ -1049,18 +1070,28 @@ where
         })
     }
 
-    pub(crate) fn with_aqm_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
+    /// Attaches an AQM event log. The path must not exist and the queue must
+    /// support event logging (currently `DualPi2`); otherwise construction fails.
+    pub fn with_aqm_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
         if let Some(path) = path {
-            let recorder = QueueEventRecorder::open(path).map_err(Error::IoError)?;
-            self.egress
-                .packet_queue
-                .set_event_recorder(recorder)
-                .map_err(|e| Error::ConfigError(e.into()))?;
+            let recorder = open_aqm_log(path)?;
+            if let Err(error) = self.egress.packet_queue.set_event_recorder(recorder) {
+                // The recorder created the file; remove it when the queue
+                // rejects logging so a failed build does not leave an empty
+                // log that looks valid.
+                let _ = std::fs::remove_file(path);
+                return Err(Error::ConfigError(format!(
+                    "Cannot enable AQM log {}: {error}",
+                    path.display()
+                )));
+            }
         }
         Ok(self)
     }
 
-    pub(crate) fn with_queue_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
+    /// Attaches a per-packet queue log. The path must not exist; the log is
+    /// opened when the cell is built and flushed when the cell is dropped.
+    pub fn with_queue_log(mut self, path: Option<&Path>) -> Result<Self, Error> {
         self.egress.dequeue_recorder = open_queue_log(path)?;
         Ok(self)
     }
