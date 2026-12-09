@@ -58,10 +58,13 @@ fn ecn_from_bits(bits: u8) -> IpEcn {
     }
 }
 
-/// Reads the ECN codepoint from an IPv4 or IPv6 header.
+/// Reads the ECN codepoint from an IPv4 or IPv6 header. `None` is returned if either the IP
+/// version cannot be parsed or the slice is too short to be a valid IPv4/IPv6 header.
 pub(crate) fn get_ecn(ip: &[u8]) -> Option<IpEcn> {
     let bits = match ip_version(ip)? {
+        // Safety: `ip_version()` checked that the slice is at least `IPV4_MIN_HEADER_LEN` bytes.
         IpVersion::V4 => ip[IPV4_TOS_OFFSET],
+        // Safety: `ip_version()` checked that the slice is at least `IPV6_HEADER_LEN` bytes.
         IpVersion::V6 => ip[IPV6_ECN_BYTE_OFFSET] >> IPV6_ECN_SHIFT,
     };
     Some(ecn_from_bits(bits))
@@ -78,13 +81,17 @@ pub(crate) fn get_ecn(ip: &[u8]) -> Option<IpEcn> {
 /// | CE               | unchanged   | `true`       |
 /// | not IPv4/IPv6    | unchanged   | `false`      |
 ///
-/// A `false` return means the transport is not ECN-capable, so an AQM that wanted to
-/// signal congestion should drop the packet instead.
+/// A `false` return means either that the transport is not ECN-capable (so an AQM that
+/// wanted to signal congestion should drop the packet instead), or that the slice could
+/// not be parsed as an IPv4/IPv6 header because the IP version is unrecognized or the
+/// slice is too short.
 ///
 /// For IPv4, the header checksum is updated incrementally (RFC 1624) rather than
 /// recomputed, so a header that arrived with a wrong checksum keeps it wrong.
 pub(crate) fn set_ce(ip: &mut [u8]) -> bool {
     let Some(version) = ip_version(ip) else {
+        // A slice that is too short to be a valid IPv4/IPv6 header (or has an unknown
+        // version) ends up here; returning keeps the indexing below in bounds.
         return false;
     };
     let ecn_byte_index = match version {
